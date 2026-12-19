@@ -72,10 +72,11 @@ function displayMarket(open){
  let stale=day&&day<last.toISOString().slice(0,10)
  $('asOf').textContent=marketError||(!day?'Awaiting a validated NSE close':(stale?'Check for stale prices or a market holiday · ':'NSE close · ')+day+' · '+v.covered+'/'+n+' positions priced · '+v.manual+' manual')
  $('metrics').replaceChildren()
+ const basis=v.rows.reduce((t,r)=>t+(r.value==null?0:r.cost),0)
  const partial=v.covered<n?'Partial · ':''
  quoteCard(partial+'Net market value',currency(v.covered?v.net:null),'Shorts subtract from value')
- quoteCard(partial+'Unrealized P&L',currency(v.covered?v.unreal:null),'Priced positions only')
- quoteCard('Daily move',currency(v.pairs?v.day:null),v.pairs+'/'+n+' positions with previous close')
+ quoteCard(partial+'Unrealized P&L',currency(v.covered?v.unreal:null),basis?(100*v.unreal/basis).toFixed(2)+'% of priced gross entry cost':'Priced positions only')
+ quoteCard((v.pairs<n?'Partial · ':'')+'Daily move',currency(v.pairs?v.day:null),v.pairs+'/'+n+' positions with previous close')
  const ranked=v.rows.filter(r=>r.move!=null).sort((a,b)=>b.move-a.move)
  $('movers').textContent=[['Top gains',ranked.filter(r=>r.move>0)],['Top losses',ranked.filter(r=>r.move<0).reverse()]].map(([label,arr])=>label+'  '+(arr.slice(0,3).map(r=>r.symbol+' '+money(r.move)).join('  ·  ')||'—')).join('\n')
  $('quotes').replaceChildren()
@@ -96,7 +97,7 @@ function displayMarket(open){
  if(!v.gross)$('weights').textContent='Allocation appears after pricing.'
  $('past').replaceChildren()
  let days=historic(historyRows,$('account').value)
- for(let r of days.slice(0,90))putRow('past',[r.d,r.priced+'/'+r.total,r.priced===r.total?money(r.value):'Incomplete',currency(r.daily),r.n50??'—',r.n500??'—'])
+ for(let r of days.slice(0,90))putRow('past',[r.d,r.priced+'/'+r.total,r.priced===r.total?money(r.value):r.priced?'Partial · '+money(r.value):'Incomplete',currency(r.daily),r.n50??'—',r.n500??'—'])
  if(!days.length)putRow('past',['No snapshots yet'])
 }
 async function setMark(instrument,session_day){
