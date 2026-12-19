@@ -25,9 +25,93 @@ function consolidate(open){
  return [...groups.values()].map(g=>({...g,entry_price:g.cost/g.left}))
 }
 function node(tag,text){let el=document.createElement(tag);el.textContent=text;return el}
+let market=null,historyRows=[],marketError=''
+async function prices(){
+ market=null;historyRows=[];marketError=''
+ try{
+  market=await request('/rest/v1/rpc/z2_market',{})
+  historyRows=await request('/rest/v1/z2_history?select=*&order=d.desc,account_name.asc&limit=900')
+ }catch{marketError='Price service unavailable. Trade records remain available.'}
+}
+function valuation(open,market){
+ const bySymbol=new Map((market?.marks||[]).map(x=>[x.symbol,x]))
+ let net=0,unreal=0,day=0,gross=0,covered=0,pairs=0,manual=0
+ let rows=consolidate(open).map(g=>{
+  const q=bySymbol.get(g.symbol),priced=q?.price!=null,units=g.left*(g.side==='SELL'?-1:1)
+  const value=priced?units*q.price:null,pnl=priced?round(units*(q.price-g.entry_price)):null
+  const move=priced&&q.prev>0?round(units*(q.price-q.prev)):null
+  if(priced){net+=value;unreal+=pnl;gross+=Math.abs(value);covered++;if(q.source==='Manual')manual++}
+  if(move!=null){day+=move;pairs++}
+  return {...g,...{price:q?.price,source:q?.source||'Missing',value,pnl,move}}
+ })
+ return {rows,net,unreal,day,gross,covered,pairs,manual}
+}
+function historic(records,account){
+ let days=new Map()
+ for(const h of records){
+  if(account&&h.account_name!==account)continue
+  let r=days.get(h.d)||{d:h.d,total:0,priced:0,value:0,daily:0,n50:h.nifty50,n500:h.nifty500}
+  r.total+=h.total;r.priced+=h.priced;r.value+=h.net_value
+  r.daily=r.daily==null||h.daily==null?null:r.daily+h.daily
+  days.set(h.d,r)
+ }
+ return [...days.values()].sort((a,b)=>b.d.localeCompare(a.d))
+}
+function quoteCard(name,value,hint){
+ let card=node('article',name);card.append(node('b',value),node('small',hint));$('metrics').append(card)
+}
+function currency(n){return n==null?'—':money(n)}
+function putRow(parent,items){
+ let tr=node('tr','');for(let v of items)tr.append(node('td',v));$(parent).append(tr);return tr
+}
+function displayMarket(open){
+ let v=valuation(open,market),n=v.rows.length,day=market?.day
+ let last=new Date(new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Kolkata'})+'T00:00:00Z')
+ if(+new Date().toLocaleString('en-GB',{timeZone:'Asia/Kolkata',hour:'2-digit',hourCycle:'h23'})<19)last.setUTCDate(last.getUTCDate()-1)
+ while([0,6].includes(last.getUTCDay()))last.setUTCDate(last.getUTCDate()-1)
+ let stale=day&&day<last.toISOString().slice(0,10)
+ $('asOf').textContent=marketError||(!day?'Awaiting a validated NSE close':(stale?'Check for stale prices or a market holiday · ':'NSE close · ')+day+' · '+v.covered+'/'+n+' positions priced · '+v.manual+' manual')
+ $('metrics').replaceChildren()
+ const partial=v.covered<n?'Partial · ':''
+ quoteCard(partial+'Net market value',currency(v.covered?v.net:null),'Shorts subtract from value')
+ quoteCard(partial+'Unrealized P&L',currency(v.covered?v.unreal:null),'Priced positions only')
+ quoteCard('Daily move',currency(v.pairs?v.day:null),v.pairs+'/'+n+' positions with previous close')
+ const ranked=v.rows.filter(r=>r.move!=null).sort((a,b)=>b.move-a.move)
+ $('movers').textContent=[['Top gains',ranked.filter(r=>r.move>0)],['Top losses',ranked.filter(r=>r.move<0).reverse()]].map(([label,arr])=>label+'  '+(arr.slice(0,3).map(r=>r.symbol+' '+money(r.move)).join('  ·  ')||'—')).join('\n')
+ $('quotes').replaceChildren()
+ let ordered=v.rows.sort((a,b)=>a.value==null?b.value==null?0:-1:b.value==null?1:Math.abs(b.value)-Math.abs(a.value))
+ for(let r of ordered){
+  let tr=putRow('quotes',[r.symbol+' · '+r.side,r.left,currency(r.price),currency(r.value),currency(r.pnl),currency(r.move),r.source])
+  for(let j of [4,5])tr.cells[j].className=([r.pnl,r.move][j-4]||0)>0?'up':([r.pnl,r.move][j-4]||0)<0?'down':''
+  if(day&&r.source!=='NSE'&&market.marks?.some(x=>x.symbol===r.symbol)){
+   let b=node('button',r.source==='Manual'?'Change':'Set close');b.onclick=()=>setMark(r.symbol,day);tr.lastChild.replaceChildren(b)
+  }
+ }
+ $('weights').replaceChildren()
+ for(let r of ordered.filter(r=>r.value!=null&&v.gross).slice(0,8)){
+  let pct=100*Math.abs(r.value)/v.gross,bar=node('div',''),fill=node('div','')
+  bar.className='rail';fill.style.width=pct+'%';bar.append(fill)
+  $('weights').append(node('small',r.symbol+' · '+r.side+'   '+pct.toFixed(1)+'%'),bar)
+ }
+ if(!v.gross)$('weights').textContent='Allocation appears after pricing.'
+ $('past').replaceChildren()
+ let days=historic(historyRows,$('account').value)
+ for(let r of days.slice(0,90))putRow('past',[r.d,r.priced+'/'+r.total,r.priced===r.total?money(r.value):'Incomplete',currency(r.daily),r.n50??'—',r.n500??'—'])
+ if(!days.length)putRow('past',['No snapshots yet'])
+}
+async function setMark(instrument,session_day){
+ let raw=prompt('Closing price in INR for '+instrument+' on '+session_day+' across accounts')
+ if(raw===null)return
+ if(!/^\d+(\.\d{1,8})?$/.test(raw.trim())||+raw>=100000000)return alert('Enter a valid non-negative price.')
+ if(!confirm('Use '+money(+raw)+' for '+instrument+' on '+session_day+'?'))return
+ try{await request('/rest/v1/rpc/z2_mark',{instrument,session_day,mark:+raw});await load()}catch(e){message(e.message)}
+}
+$('theme').onclick=()=>{document.body.classList.toggle('night');localStorage.setItem('z2theme',document.body.classList.contains('night')?'night':'light')}
+if(localStorage.getItem('z2theme')==='night')document.body.classList.add('night')
+
 function render(){
  let filter=l=>!$('account').value||l.account_name===$('account').value
- let {open,closed}=reconcile(lots,sales);open=open.filter(filter);closed=closed.filter(filter)
+ let {open,closed}=reconcile(lots,sales);open=open.filter(filter);closed=closed.filter(filter);displayMarket(open)
  $('cards').replaceChildren()
  for(let [label,value] of [['Open lots',open.length],['Open entry cost¹',money(open.reduce((s,l)=>s+l.left*l.entry_price,0))],['Recorded exits',closed.length],['Realized P&L',money(closed.reduce((s,e)=>s+e.pnl,0))]]){
  let card=node('article',label);card.append(node('b',value));$('cards').append(card)}
@@ -43,7 +127,7 @@ function render(){
 }
 async function load(){
  let prior=$('account').value
- let a=await readAll('exits'),b=await readAll('lots');sales=a;lots=b
+ let a=await readAll('exits'),b=await readAll('lots');sales=a;lots=b;await prices()
  let names=[...new Set(lots.map(l=>l.account_name))];$('account').replaceChildren(new Option('All accounts',''),...names.map(n=>new Option(n,n)));if(names.includes(prior))$('account').value=prior
  render();$('app').hidden=false;message('')
 }
