@@ -25,13 +25,14 @@ function consolidate(open){
  return [...groups.values()].map(g=>({...g,entry_price:g.cost/g.left}))
 }
 function node(tag,text){let el=document.createElement(tag);el.textContent=text;return el}
-let market=null,historyRows=[],marketError=''
+let reported=[],market=null,historyRows=[],marketError=''
 async function prices(){
  market=null;historyRows=[];marketError=''
  try{
   market=await request('/rest/v1/rpc/z2_market',{})
   historyRows=await request('/rest/v1/z2_history?select=*&order=d.desc,account_name.asc&limit=900')
  }catch{marketError='Price service unavailable. Trade records remain available.'}
+ try{reported=await request('/rest/v1/z2_balances?select=d,balances&order=d.desc')}catch{reported=null}
 }
 function valuation(open,market){
  const bySymbol=new Map((market?.marks||[]).map(x=>[x.symbol,x]))
@@ -125,6 +126,11 @@ function render(){
  heads=['Instrument','Account','Recorded','Side','Units','Entry','Exit','Realized ₹','Source']
  note='Recorded date as supplied. Historical rows use INR and the original reported P&L. New USD exits use the displayed exchange rate.'
  for(let l of closed.sort((a,b)=>b.recorded.localeCompare(a.recorded)))rows.push([name(l,l.strategy),cell(l.account_name),cell(dateLabel(l.recorded),l.recorded),cell(l.side),cell(l.units),cash(l.entry_price,l.currency),cash(l.exit_price,l.currency),cash(l.pnl,'INR',true),cell(l.source_row?'Sheet '+l.source_row:'Ledger')])
+ }else if(scope==='balances'){
+ const data=reported||[],keys=acc?[acc]:[...new Set(data.flatMap(r=>Object.keys(r.balances)))],sumRow=r=>r&&keys.length&&keys.every(k=>Number.isFinite(r.balances[k]))?keys.reduce((s,k)=>s+r.balances[k],0):null
+ heads=['Recorded',acc||'Total incl. MF','Change ₹',...acc?[]:keys]
+ note=reported?'Reported balances in INR · Change since previous recorded date includes cash flows. All accounts includes mutual funds. Overview cards above use open trades.':'Unable to load reported balances. Refresh to retry.'
+ data.forEach((r,i)=>{let v=sumRow(r),p=sumRow(data[i+1]);rows.push([cell(dateLabel(r.d),r.d),cash(v,'INR'),cash(v==null||p==null?null:v-p,'INR',true),...acc?[]:keys.map(k=>cash(r.balances[k]??null,'INR'))])})
  }else if(scope==='past'){
  heads=['India close','Coverage','Net value','Daily move','Nifty 50','Nifty 500']
  note='Indian closing snapshots only. Index columns are levels. Partial dates omit missing prices.'
@@ -194,7 +200,7 @@ form.onsubmit=async ev=>{
 }
 $('add').onclick=()=>show(null);$('account').onchange=render
 $('refresh').onclick=()=>load().catch(e=>message(e.message))
-$('backup').onclick=()=>{let a=node('a','');a.href=URL.createObjectURL(new Blob([JSON.stringify({lots,sales,archive,market,us,historyRows})],{type:'application/json'}));a.download='Z2Portfolio-all-accounts.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)}
+$('backup').onclick=()=>{let a=node('a','');a.href=URL.createObjectURL(new Blob([JSON.stringify({lots,sales,archive,market,us,historyRows,reported})],{type:'application/json'}));a.download='Z2Portfolio-all-accounts.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)}
 $('login').onsubmit=async e=>{e.preventDefault();let btn=$('login').querySelector('button');btn.disabled=true;try{await request('/auth/v1/otp?redirect_to='+encodeURIComponent(location.origin+'/'),{email:$('email').value.trim(),create_user:false});message('Check your email for a sign-in link.')}catch{message('Check the invited address or wait a minute and try again.')}finally{btn.disabled=false}}
 $('logout').onclick=async()=>{sessionStorage.removeItem('session');try{await request('/auth/v1/logout?scope=local',{})}finally{location.replace('/')}}
 async function start(){
