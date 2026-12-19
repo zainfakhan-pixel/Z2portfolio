@@ -101,7 +101,7 @@ insert into z2_internal.runs(d,status) values(day_,sqlerrm);return sqlerrm;
 end $$;
 revoke all on all functions in schema z2_internal from public,anon,authenticated;
 -- Rebuild affected closing balances when a user records a late fill.
-create function z2_internal.after_fill() returns trigger language plpgsql security definer set search_path='' as $
+create function z2_internal.after_fill() returns trigger language plpgsql security definer set search_path='' as $$
 declare since_day date; k date;
 begin
 if tg_table_name='z2_lots' then since_day:=new.entry_date;else since_day:=new.exit_date;end if;
@@ -109,7 +109,7 @@ for k in select d from z2_internal.sessions where d>=since_day order by d loop
  perform z2_internal.snapshot(k,new.owner_id);
 end loop;
 return new;
-end $;
+end $$;
 revoke all on function z2_internal.after_fill() from public,anon,authenticated;
 create trigger z2_new_lot after insert on public.z2_lots for each row execute function z2_internal.after_fill();
 create trigger z2_new_exit after insert on public.z2_exits for each row execute function z2_internal.after_fill();
