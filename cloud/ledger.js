@@ -25,6 +25,8 @@ function consolidate(open){
  return [...groups.values()].map(g=>({...g,entry_price:g.cost/g.left}))
 }
 function node(tag,text){let el=document.createElement(tag);el.textContent=text;return el}
+const referenceLevels=[{"d":"2026-12-18","n50":25728.55,"n500":24122.05},{"d":"2026-12-17","n50":25660.25,"n500":24029.6},{"d":"2026-12-16","n50":25666.7,"n500":24001.4},{"d":"2026-12-15","n50":25900.6,"n500":24200.5},{"d":"2026-12-14","n50":25931.5,"n500":24223.1},{"d":"2026-12-11","n50":25921.8,"n500":24227.25},{"d":"2026-12-10","n50":25719.45,"n500":24111.9},{"d":"2026-12-09","n50":25963.35,"n500":24307.75},{"d":"2026-12-08","n50":25935.35,"n500":24287.6},{"d":"2026-12-07","n50":25921.2,"n500":24236.9},{"d":"2026-12-04","n50":25698.9,"n500":24066.25},{"d":"2026-12-03","n50":25648.5,"n500":24049.25},{"d":"2026-12-02","n50":25670,"n500":24054.3},{"d":"2026-12-01","n50":25893.25,"n500":24248.8},{"d":"2026-11-30","n50":26150.55,"n500":24389.8},{"d":"2026-11-27","n50":25607.2,"n500":23949.35},{"d":"2026-11-26","n50":25884.5,"n500":24086.5},{"d":"2026-11-20","n50":25800.6,"n500":24088.8},{"d":"2026-11-19","n50":25514.3,"n500":23897.15},{"d":"2026-11-17","n50":25387.4,"n500":23822.3},{"d":"2026-11-13","n50":25144.3,"n500":23734.2},{"d":"2026-11-11","n50":25255.05,"n500":23779.3},{"d":"2026-11-09","n50":25044.65,"n500":23567},{"d":"2026-11-06","n50":25030.35,"n500":23456.95},{"d":"2026-11-05","n50":24536.6,"n500":23224.7},{"d":"2026-11-04","n50":23960.6,"n500":22769.2},{"d":"2026-11-03","n50":23810.85,"n500":22520.35},{"d":"2026-10-29","n50":22936.75,"n500":21941.5},{"d":"2026-10-27","n50":22749.75,"n500":21734.9},{"d":"2026-10-23","n50":22600,"n500":21427.6},{"d":"2026-11-23","n50":25349.65,"n500":23748.15}]
+let bench=[]
 let reported=[],market=null,historyRows=[],marketError=''
 async function prices(){
  market=null;historyRows=[];marketError=''
@@ -32,7 +34,7 @@ async function prices(){
   market=await request('/rest/v1/rpc/z2_market',{})
   historyRows=await request('/rest/v1/z2_history?select=*&order=d.desc,account_name.asc&limit=900')
  }catch{marketError='Price service unavailable. Trade records remain available.'}
- try{reported=await request('/rest/v1/z2_balances?select=d,balances&order=d.desc')}catch{reported=null}
+ try{reported=await request('/rest/v1/z2_balances?select=d,balances&order=d.desc');for(let r of reported)for(let k of Object.keys(r.balances))if(/\bMF\b|mutual fund/i.test(k))delete r.balances[k]}catch{reported=null}
 }
 function valuation(open,market){
  const bySymbol=new Map((market?.marks||[]).map(x=>[x.symbol,x]))
@@ -128,8 +130,8 @@ function render(){
  for(let l of closed.sort((a,b)=>b.recorded.localeCompare(a.recorded)))rows.push([name(l,l.strategy),cell(l.account_name),cell(dateLabel(l.recorded),l.recorded),cell(l.side),cell(l.units),cash(l.entry_price,l.currency),cash(l.exit_price,l.currency),cash(l.pnl,'INR',true),cell(l.source_row?'Sheet '+l.source_row:'Ledger')])
  }else if(scope==='balances'){
  const data=reported||[],keys=acc?[acc]:[...new Set(data.flatMap(r=>Object.keys(r.balances)))],sumRow=r=>r&&keys.length&&keys.every(k=>Number.isFinite(r.balances[k]))?keys.reduce((s,k)=>s+r.balances[k],0):null
- heads=['Recorded',acc||'Total incl. MF','Change ₹',...acc?[]:keys]
- note=reported?'Reported balances in INR · Change since previous recorded date includes cash flows. All accounts includes mutual funds. Overview cards above use open trades.':'Unable to load reported balances. Refresh to retry.'
+ heads=['Recorded',acc||'Total INR','Change ₹',...acc?[]:keys]
+ note=reported?'Reported balances in INR · Change since previous recorded date includes cash flows. India and US trading accounts only. Overview cards above use open trades.':'Unable to load reported balances. Refresh to retry.'
  data.forEach((r,i)=>{let v=sumRow(r),p=sumRow(data[i+1]);rows.push([cell(dateLabel(r.d),r.d),cash(v,'INR'),cash(v==null||p==null?null:v-p,'INR',true),...acc?[]:keys.map(k=>cash(r.balances[k]??null,'INR'))])})
  }else if(scope==='past'){
  heads=['India close','Coverage','Net value','Daily move','Nifty 50','Nifty 500']
@@ -176,8 +178,50 @@ async function load(){
  sales=a;lots=b;archive=c;us=d||[]
  let names=[...new Set([...lots,...archive].map(l=>l.account_name))].sort()
  $('account').replaceChildren(new Option('All accounts',''),...names.map(n=>new Option(n,n)));if(names.includes(prior))$('account').value=prior
- render();$('app').hidden=false;message('')
+ bench=[...referenceLevels,...historyRows.filter(h=>h.nifty50&&h.nifty500).map(h=>({d:h.d,n50:h.nifty50,n500:h.nifty500}))].sort((a,b)=>b.d.localeCompare(a.d))
+ render();$('app').hidden=false;drawSnapshots();message('')
 }
+function drawSnapshots(){
+ const data=[...(reported||[])].reverse(),select=$('series'),choice=select.value
+ $('trend').hidden=data.length<2
+ if(data.length<2)return
+ const keys=[...new Set(data.flatMap(r=>Object.keys(r.balances)))].sort()
+ select.replaceChildren(new Option('India + US accounts',''),...keys.map(k=>new Option(k,k)))
+ if(keys.includes(choice))select.value=choice
+ const accounts=choice?[choice]:keys
+ let rows=data.filter(r=>accounts.every(k=>Number.isFinite(r.balances[k]))).map(r=>{
+ const ref=bench.find(b=>b.d<=r.d&&Date.parse(r.d)-Date.parse(b.d)<5*86400000)
+ return {d:r.d,b:r.balances,v:accounts.reduce((s,k)=>s+r.balances[k],0),ref,raw:[0,ref?.n50,ref?.n500]}
+ })
+ if(rows.length<2){$('period').textContent='At least two comparable dates required';for(let id of ['plot','point','returns','insights'])$(id).replaceChildren();$('cursor').hidden=true;return}
+ const start=rows[0],end=rows.at(-1),names=['Balance','Nifty 50','Nifty 500'],colors=['var(--blue)','var(--up)','#da9025']
+ for(let r of rows){r.raw[0]=r.v;r.y=r.raw.map((v,j)=>v!=null&&start.raw[j]>0?100*(v/start.raw[j]-1):null)}
+ $('period').textContent=dateLabel(start.d)+' – '+dateLabel(end.d)+' · '+rows.length+' snapshots · '+money(start.v)+' → '+money(end.v)
+ $('returns').replaceChildren(...names.map((n,j)=>{let el=node('b','● '+n+'  '+pct(end.y[j]));el.style.color=colors[j];return el}))
+ const svg=$('plot'),W=Math.max(300,Math.round(svg.getBoundingClientRect().width||1000)),H=245,vals=rows.flatMap(r=>r.y).filter(Number.isFinite),lo=Math.min(0,...vals),hi=Math.max(1,...vals),x=r=>50+(W-68)*(Date.parse(r.d)-Date.parse(start.d))/(Date.parse(end.d)-Date.parse(start.d)),y=v=>16+(hi-v)*190/(hi-lo)
+ svg.replaceChildren();svg.setAttribute('viewBox','0 0 '+W+' '+H)
+ function add(tag,a,t){let el=document.createElementNS(svg.namespaceURI,tag);for(let k in a)el.setAttribute(k,a[k]);if(t)el.textContent=t;svg.append(el);return el}
+ for(let i=0;i<=4;i++){let v=lo+i*(hi-lo)/4;add('line',{x1:50,x2:W-18,y1:y(v),y2:y(v),stroke:'var(--line)'});add('text',{x:0,y:y(v)+4,fill:'var(--muted)','font-size':11},v.toFixed(1)+'%')}
+ let last=-200
+ for(let r of rows)if(r===end||x(r)-last>85&&x(end)-x(r)>85){add('text',{x:x(r),y:232,'text-anchor':r===end?'end':'middle',fill:'var(--muted)','font-size':11},dateLabel(r.d).slice(0,-5));last=x(r)}
+ for(let j of [2,1,0]){let path='',pen='M';for(let r of rows){if(r.y[j]==null){pen='M';continue}path+=pen+x(r)+' '+y(r.y[j]);pen='L'}
+ add('path',{d:path,fill:'none',stroke:colors[j],'stroke-width':j?2:3,'stroke-linejoin':'round','stroke-dasharray':j===2?'5 3':'none'})}
+ const moves=rows.slice(1).map((r,i)=>({r,p:rows[i],delta:r.v-rows[i].v})).sort((a,b)=>b.delta-a.delta)
+ const notes=$('insights');notes.replaceChildren()
+ function card(title,body,cls){let e=node('div',''),h=node('strong',title);h.className=cls;e.append(h,body);notes.append(e)}
+ for(let m of [moves[0],moves.at(-1)]){let {r,p,delta}=m;if(!delta)continue
+ let k=accounts.slice().sort((a,b)=>Math.sign(delta)*((r.b[b]-p.b[b])-(r.b[a]-p.b[a])))[0]
+ let diff=r.b[k]-p.b[k]
+ card((delta>0?'Largest rise  ':'Largest fall  ')+money(delta),dateLabel(p.d).slice(0,-5)+' → '+dateLabel(r.d).slice(0,-5)+' · '+pct(delta/p.v*100)+(choice?'':' · '+k+' '+money(diff))+(r.ref&&p.ref?' · Nifty 500 '+pct((r.ref.n500/p.ref.n500-1)*100):''),tone(delta))}
+ if(end.y.every(Number.isFinite))card('Change vs indices',names.slice(1).map((n,j)=>{let g=end.y[0]-end.y[j+1];return Math.abs(g).toFixed(2)+' percentage points '+(g>=0?'above ':'below ')+n}).join(' · '),'')
+ const guide=add('line',{y1:10,y2:211,stroke:'var(--muted)','stroke-dasharray':'3 3'}),dot=add('circle',{r:5,fill:colors[0],stroke:'var(--surface)','stroke-width':2}),slider=$('cursor')
+ slider.hidden=false;slider.max=rows.length-1
+ function focusRow(i){let r=rows[i];slider.value=i;guide.setAttribute('x1',x(r));guide.setAttribute('x2',x(r));dot.setAttribute('cx',x(r));dot.setAttribute('cy',y(r.y[0]??0));$('point').textContent=dateLabel(r.d)+' · '+money(r.v)+' · '+names.map((n,j)=>n+' '+pct(r.y[j])).join('   /   ')+(r.ref&&r.ref.d!==r.d?' · Index close '+dateLabel(r.ref.d):'')}
+ slider.oninput=()=>focusRow(+slider.value);svg.onpointermove=svg.onclick=e=>{let px=e.clientX-svg.getBoundingClientRect().left;focusRow(rows.reduce((a,r,i)=>Math.abs(x(r)-px)<Math.abs(x(rows[a])-px)?i:a,0))};focusRow(rows.length-1)
+}
+$('series').onchange=drawSnapshots
+window.addEventListener('resize',()=>{if(!$('app').hidden)drawSnapshots()})
+
 const form=$('trade'),f=form.elements
 function show(l){
  active=l;form.reset();f.ccy.value=l?.currency||($('account').value==='IND US'||scope==='usa'?'USD':'INR');$('notice').textContent='Check carefully. Saved entries are permanent.'
