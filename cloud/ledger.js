@@ -90,8 +90,9 @@ function chart(open,n){
 function groupLots(open){
  let grouped=new Map()
  for(let l of open){let k=[l.currency,l.symbol,l.side].join('|');if(!grouped.has(k))grouped.set(k,[]);grouped.get(k).push(l)}
- return [...grouped.values()].map(a=>{let q=round(sum(a,'left')),cost=sum(a,'cost');return {...a[0],lots:a.length,accounts:new Set(a.map(l=>l.account_name)).size,left:q,cost,entry_price:cost/q,value:a[0].value==null?null:sum(a,'value'),pnl:a[0].pnl==null?null:sum(a,'pnl'),move:a[0].move==null?null:sum(a,'move')}})
+ return [...grouped.values()].map(a=>{let q=round(sum(a,'left')),cost=sum(a,'cost');return {...a[0],lots:a.length,brokers:[...new Set(a.map(l=>l.account_name))].join(', '),strategies:[...new Set(a.map(l=>l.strategy||'Unclassified'))].join(', '),accounts:new Set(a.map(l=>l.account_name)).size,left:q,cost,entry_price:cost/q,value:a[0].value==null?null:sum(a,'value'),pnl:a[0].pnl==null?null:sum(a,'pnl'),move:a[0].move==null?null:sum(a,'move')}})
 }
+
 function render(){
  let acc=$('account').value,keep=l=>!acc||l.account_name===acc,fx=us.find(x=>x.symbol==='INR=X'),rate=fx?.price
  let data=reconcile(lots,sales),marks=market?.marks||[],usDay=us.filter(x=>x.symbol!=='INR=X').map(x=>x.d).sort().at(-1)
@@ -102,6 +103,7 @@ function render(){
  return {...l,price,quoteDate,value,pnl,move,cost:l.left*l.entry_price,source:foreign?'Yahoo':m?.source}
  })
  let closed=[...archive,...data.closed.map(l=>({...l,recorded:l.exit_date,native:l.pnl,pnl:l.currency==='USD'?(rate?l.pnl*rate:null):l.pnl}))].filter(keep)
+ breakdown(open,closed,rate,false);breakdown(open,closed,rate,true)
  let combined=groupLots(open).sort((a,b)=>Math.abs(b.value)-Math.abs(a.value)),priced=combined.filter(r=>r.value!=null),gross=priced.reduce((a,l)=>a+Math.abs(l.value),0),basis=priced.reduce((a,l)=>a+l.cost*(l.currency==='USD'?rate:1),0),real=sum(closed,'pnl'),gain=sum(priced,'pnl'),covered=priced.length===combined.length,changes=priced.filter(l=>l.move!=null)
  let stale=d=>d&&Date.now()-Date.parse(d+'T23:59:59Z')>86400000*([0,1,6].includes(new Date().getDay())?3:1)
  write('stamp',[marketError||'India close · '+dateLabel(market?.day),'US close · '+dateLabel(usDay),rate?'$1 = ₹'+rate.toFixed(4)+' · '+dateLabel(fx.d):'FX unavailable','USD values and costs translated at displayed FX',stale(market?.day)||stale(usDay)||stale(fx?.d)?'Check stale prices':''].filter(Boolean).join('    /    '))
@@ -143,19 +145,25 @@ function render(){
  note=usOnly?'Yahoo Finance · Regular-session closes in USD. USD weights use US holdings only.':detail?'Each purchase is shown separately. Close part or all of a lot from this view.':'Weighted entry and close in local currency. Weight uses absolute value. Select Lots to inspect individual purchases.'
  let list=detail?open:usOnly?combined.filter(l=>l.currency==='USD'):combined
  let denom=usOnly?list.reduce((a,l)=>a+Math.abs(l.value),0):gross
+ if(!detail)heads=['Ticker','Accounts','Strategy','Total qty','Invested '+cc,'Current '+cc,'P&L '+cc,'ROI','Avg entry','Close','Day '+cc,'Weight','Lots','Action']
  for(let l of list){
  let convert=v=>v==null?null:usOnly?v/rate:v,ret=l.price==null||!l.entry_price?NaN:100*(l.price/l.entry_price-1)*(l.side==='SELL'?-1:1)
  let action=detail?cell('Close trade',0,'','',()=>show(l)):cell('Lots',0,'','',()=>{switchTab('opened',l.symbol)})
  if(!detail&&l.currency==='INR'&&l.source&&l.source!=='NSE')action=cell(l.price==null?'Set close':'Change',0,'','',()=>setMark(l.symbol,market.day))
+ if(!detail){
+ let invested=l.currency==='USD'&&!usOnly?(rate?l.cost*rate:null):l.cost
+ rows.push([name(l,l.side+' · '+category(l)),cell(l.brokers,l.brokers,'wrap'),cell(l.strategies,l.strategies,'wrap'),cell(l.left),cash(invested,cc),cash(convert(l.value),cc),cash(convert(l.pnl),cc,true),cell(pct(ret),ret,tone(ret)),cash(l.entry_price,l.currency),cash(l.price,l.currency),cash(convert(l.move),cc,true),cell(l.value==null?'—':pct(100*Math.abs(l.value)/denom),Math.abs(l.value)),cell(l.lots),action])
+ continue
+ }
  rows.push([name(l,l.side+' · '+category(l)),cell(detail?l.account_name:l.lots),cell(l.left),cash(l.entry_price,l.currency),cash(l.price,l.currency),cash(convert(l.value),cc),cash(convert(l.pnl),cc,true),cell(pct(ret),ret,tone(ret)),cash(convert(l.move),cc,true),detail?cell(dateLabel(l.entry_date),l.entry_date):cell(l.value==null?'—':pct(100*Math.abs(l.value)/denom),Math.abs(l.value)),action])
  }
  }
  rows=rows.filter(row=>row.some(c=>String(c.text).toLowerCase().includes(query)))
  if(sortBy>=0)rows.sort((a,b)=>{let x=a[sortBy].key,y=b[sortBy].key;return (desc?-1:1)*(typeof x==='number'&&typeof y==='number'?x-y:String(x).localeCompare(String(y)))})
  write('note',rows.length+' rows · '+note)
- let tr=node('tr','');heads.forEach((h,i)=>{let th=node('th',h+(i===sortBy?(desc?' ↓':' ↑'):''));th.onclick=()=>{desc=sortBy===i?!desc:true;sortBy=i;render()};tr.append(th)});$('head').replaceChildren(tr);$('rows').replaceChildren()
+ let tr=node('tr','');heads.forEach((h,i)=>{let th=node('th',h+(i===sortBy?(desc?' ↓':' ↑'):''));if(h==="Accounts"||h==="Strategy")th.className="wrap";th.onclick=()=>{desc=sortBy===i?!desc:true;sortBy=i;render()};tr.append(th)});$('head').replaceChildren(tr);$('rows').replaceChildren()
  csvRows=[heads,...rows.map(row=>row.map(c=>c.fn?'':c.text))]
- for(let row of rows){let tr=node('tr','');for(let c of row){let td=node('td','');td.className=c.style;if(c.fn){let b=node('button',c.text);b.onclick=c.fn;td.append(b)}else td.textContent=c.text;if(c.sub)td.append(node('small',c.sub));tr.append(td)}$('rows').append(tr)}
+ for(let row of rows){let tr=node('tr','');for(let c of row){let td=node('td','');if(masked&&!(tr.cells.length===0||c.style==='wrap'||(tr.cells.length===1&&['opened','closed'].includes(scope)))){td.textContent='••••';tr.append(td);continue}td.className=c.style;if(c.fn){let b=node('button',c.text);b.onclick=c.fn;td.append(b)}else td.textContent=c.text;if(c.sub)td.append(node('small',c.sub));tr.append(td)}$('rows').append(tr)}
 }
 function switchTab(m,q=''){scope=m;sortBy=-1;$('query').value=q;render()}
 for(let b of $('nav').children)b.onclick=()=>switchTab(b.id)
@@ -182,6 +190,7 @@ async function load(){
  render();$('app').hidden=false;drawSnapshots();message('')
 }
 function drawSnapshots(){
+ if(masked)return
  const data=[...(reported||[])].reverse(),select=$('series'),choice=select.value
  $('trend').hidden=data.length<2
  if(data.length<2)return
@@ -247,10 +256,51 @@ $('refresh').onclick=()=>load().catch(e=>message(e.message))
 $('backup').onclick=()=>{let a=node('a','');a.href=URL.createObjectURL(new Blob([JSON.stringify({lots,sales,archive,market,us,historyRows,reported})],{type:'application/json'}));a.download='Z2Portfolio-all-accounts.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)}
 $('login').onsubmit=async e=>{e.preventDefault();let btn=$('login').querySelector('button');btn.disabled=true;try{await request('/auth/v1/otp?redirect_to='+encodeURIComponent(location.origin+'/'),{email:$('email').value.trim(),create_user:false});message('Check your email for a sign-in link.')}catch{message('Check the invited address or wait a minute and try again.')}finally{btn.disabled=false}}
 $('logout').onclick=async()=>{sessionStorage.removeItem('session');try{await request('/auth/v1/logout?scope=local',{})}finally{location.replace('/')}}
+let masked=localStorage.getItem('z2mask')==='1'
+function privacyUI(){
+ document.body.classList.toggle('masked',masked)
+ write('privacy',masked?'Show values':'Hide values')
+ $('privacy').setAttribute('aria-pressed',String(masked))
+}
+privacyUI()
+$('privacy').onclick=()=>{masked=!masked;localStorage.setItem('z2mask',masked?'1':'0');$('query').value='';privacyUI();render();if(!masked)drawSnapshots()}
+function breakdown(open,closed,rate,strategy){
+ const field=strategy?'strategy':'account_name',grid=$(strategy?'stGrid':'acGrid'),groups=new Map(),palette=['#6574ed','#17b89b','#9364e9','#e55488','#4596ea','#dfa03b','#2ba9be']
+ function collect(l,key){
+ let n=l[field]?.trim()||'Unclassified',id=n.toLowerCase()
+ if(!groups.has(id))groups.set(id,{n,o:[],c:[]})
+ groups.get(id)[key].push(l)
+ }
+ open.forEach(l=>collect(l,'o'));if(strategy)closed.forEach(l=>collect(l,'c'))
+ function summary({n,o,c}){
+ const basis=o.some(l=>l.currency==='USD'&&!rate)?null:o.reduce((s,l)=>s+l.cost*(l.currency==='USD'?rate:1),0)
+ const ok=o.every(l=>l.value!=null),p=ok?sum(o,'pnl'):null,r=c.every(l=>l.pnl!=null)?sum(c,'pnl'):null
+ return {n,count:o.length,basis,v:ok?sum(o,'value'):null,p,roi:p!=null&&basis?p/basis*100:NaN,g:ok?o.reduce((s,l)=>s+Math.abs(l.value),0):null,r,total:r!=null&&p!=null?r+p:null,ex:c.length,win:r!=null&&c.length?100*c.filter(l=>l.pnl>0).length/c.length:NaN}
+ }
+ let all=summary({n:strategy?'All strategies':'Total',o:open,c:closed}),rows=[...groups.values()].map(summary).sort((a,b)=>b.g-a.g)
+ write(strategy?'stCount':'acCount',rows.length+(strategy?' strategies':' accounts'))
+ let header=grid.createTHead();grid.replaceChildren(header);header.replaceChildren()
+ let tr=header.insertRow()
+ for(let h of [strategy?'Strategy':'Account','Open lots','Invested ₹','Current ₹','Unrealized P&L','Open return',...strategy?['Exits','Win rate','Realized P&L','Total P&L']:['Weight']])tr.append(node('th',h))
+ let body=grid.createTBody()
+ function paint(a,i,total=false){
+ const row=(total?grid.createTFoot():body).insertRow()
+ row.style.setProperty('--accent',total?'var(--blue)':palette[i%palette.length])
+ function put(t,v){let d=row.insertCell();d.textContent=masked?'••••':t;if(!masked&&v!=null)d.className=tone(v);return d}
+ let label=row.insertCell();if(!total)label.append(node('i',''));label.append(a.n)
+ put(a.count);put(fmt(a.basis,'INR'));put(fmt(a.v,'INR'));put(fmt(a.p,'INR'),a.p)
+ let ret=put('',a.roi);if(!masked)ret.append(Object.assign(node('span',pct(a.roi)),{className:'roi'}))
+ if(strategy){put(a.ex);put(pct(a.win));put(fmt(a.r,'INR'),a.r);put(fmt(a.total,'INR'),a.total)}
+ else{let w=all.g?a.g/all.g*100:NaN,d=put(pct(w));if(!masked&&!total&&Number.isFinite(w)){let bar=node('span',''),b=node('b','');bar.className='weightbar';b.style.width=w+'%';bar.append(b);d.append(bar)}}
+ }
+ rows.forEach((a,i)=>paint(a,i));paint(all,0,true)
+}
+
 async function start(){
  let hash=new URLSearchParams(location.hash.slice(1));history.replaceState(null,'','/')
  token=hash.get('access_token')||sessionStorage.getItem('session')||''
  if(!token){$('gate').hidden=false;message(hash.has('error')?'Link expired. Request a fresh one.':'');return}
- $('logout').hidden=false;await request('/auth/v1/user');sessionStorage.setItem('session',token);await load()
+ try{await request('/auth/v1/user')}catch(e){sessionStorage.removeItem('session');token='';$('gate').hidden=false;message('Could not verify this session. Request a fresh sign-in link.');return}
+ $('logout').hidden=false;sessionStorage.setItem('session',token);await load()
 }
 start().catch(e=>message(e.message))
