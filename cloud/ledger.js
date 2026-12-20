@@ -84,7 +84,7 @@ function chart(open,n){
  let list=[...groups].sort((a,b)=>b[1]-a[1]);if(list.length>6)list=[...list.slice(0,5),['Others',list.slice(5).reduce((a,b)=>a+b[1],0)]]
  let colors=['#4166e9','#15b494','#f6ac46','#986be8','#f27887','#8299b4'],start=0,arcs=[]
  $('legend').replaceChildren();write('count',n)
- list.forEach(([name,v],i)=>{let x=total?v/total*100:0;arcs.push(colors[i]+' '+start+'% '+(start+x)+'%');start+=x;let row=node('div',''),dot=node('i','');dot.style.background=colors[i];row.title=name+' · '+money(v);row.append(dot,node('span',name),node('b',x.toFixed(1)+'%'));$('legend').append(row)})
+ list.forEach(([name,v],i)=>{let x=total?v/total*100:0;arcs.push(colors[i]+' '+start+'% '+(start+x)+'%');start+=x;let row=node('div',''),dot=node('i','');dot.style.background=colors[i];row.title=masked?name:name+' · '+money(v);row.append(dot,node('span',name),node('b',x.toFixed(1)+'%'));$('legend').append(row)})
  $('pie').style.background=total?'conic-gradient('+arcs.join(',')+')':'var(--line)'
 }
 function groupLots(open){
@@ -163,7 +163,8 @@ function render(){
  write('note',rows.length+' rows · '+note)
  let tr=node('tr','');heads.forEach((h,i)=>{let th=node('th',h+(i===sortBy?(desc?' ↓':' ↑'):''));if(h==="Accounts"||h==="Strategy")th.className="wrap";th.onclick=()=>{desc=sortBy===i?!desc:true;sortBy=i;render()};tr.append(th)});$('head').replaceChildren(tr);$('rows').replaceChildren()
  csvRows=[heads,...rows.map(row=>row.map(c=>c.fn?'':c.text))]
- for(let row of rows){let tr=node('tr','');for(let c of row){let td=node('td','');if(masked&&!(tr.cells.length===0||c.style==='wrap'||(tr.cells.length===1&&['opened','closed'].includes(scope)))){td.textContent='••••';tr.append(td);continue}td.className=c.style;if(c.fn){let b=node('button',c.text);b.onclick=c.fn;td.append(b)}else td.textContent=c.text;if(c.sub)td.append(node('small',c.sub));tr.append(td)}$('rows').append(tr)}
+ for(let row of rows){let tr=node('tr','');for(let c of row){let td=node('td','');td.className=c.style;if(c.fn){let b=node('button',c.text);b.onclick=c.fn;td.append(b)}else td.textContent=c.text;if(c.sub)td.append(node('small',c.sub));tr.append(td)}$('rows').append(tr)}
+ wrapCash($('app'))
 }
 function switchTab(m,q=''){scope=m;sortBy=-1;$('query').value=q;render()}
 for(let b of $('nav').children)b.onclick=()=>switchTab(b.id)
@@ -176,7 +177,7 @@ $('data').oninput=()=>{
  const r=line.split('\t'),n=k=>{let s=r[k].replace(/[₹,\s]/g,'');if(!s||!Number.isFinite(+s))throw Error('Invalid number on row '+(i+6));return +s}
  if(r[12]!=='Closed'||!/^\d\d-\d\d-\d{4}$/.test(r[1])||!r[2]||!['BUY','SELL'].includes(r[4]))throw Error('Invalid sheet row '+(i+6))
  return {source_row:i+6,account_name:r[0],recorded:r[1].split('-').reverse().join('-'),symbol:r[2],strategy:r[3],side:r[4],units:n(5),entry_price:n(6),exit_price:n(7),cost:n(8),pnl:n(10)}
- });write('preview',pending.length+' exits · '+money(sum(pending,'pnl')));$('send').disabled=!pending.length
+ });write('preview',pending.length+' exits · '+money(sum(pending,'pnl')));wrapCash($('preview'));$('send').disabled=!pending.length
  }catch(e){write('preview',e.message)}
 }
 $('send').onclick=async()=>{$('send').disabled=true;try{await request('/rest/v1/z2_archive',pending);$('importer').close();$('data').value='';pending=[];await load();switchTab('closed')}catch(e){write('preview',e.message)}}
@@ -190,7 +191,6 @@ async function load(){
  render();$('app').hidden=false;drawSnapshots();message('')
 }
 function drawSnapshots(){
- if(masked)return
  const data=[...(reported||[])].reverse(),select=$('series'),choice=select.value
  $('trend').hidden=data.length<2
  if(data.length<2)return
@@ -225,8 +225,8 @@ function drawSnapshots(){
  if(end.y.every(Number.isFinite))card('Change vs indices',names.slice(1).map((n,j)=>{let g=end.y[0]-end.y[j+1];return Math.abs(g).toFixed(2)+' percentage points '+(g>=0?'above ':'below ')+n}).join(' · '),'')
  const guide=add('line',{y1:10,y2:211,stroke:'var(--muted)','stroke-dasharray':'3 3'}),dot=add('circle',{r:5,fill:colors[0],stroke:'var(--surface)','stroke-width':2}),slider=$('cursor')
  slider.hidden=false;slider.max=rows.length-1
- function focusRow(i){let r=rows[i];slider.value=i;guide.setAttribute('x1',x(r));guide.setAttribute('x2',x(r));dot.setAttribute('cx',x(r));dot.setAttribute('cy',y(r.y[0]??0));$('point').textContent=dateLabel(r.d)+' · '+money(r.v)+' · '+names.map((n,j)=>n+' '+pct(r.y[j])).join('   /   ')+(r.ref&&r.ref.d!==r.d?' · Index close '+dateLabel(r.ref.d):'')}
- slider.oninput=()=>focusRow(+slider.value);svg.onpointermove=svg.onclick=e=>{let px=e.clientX-svg.getBoundingClientRect().left;focusRow(rows.reduce((a,r,i)=>Math.abs(x(r)-px)<Math.abs(x(rows[a])-px)?i:a,0))};focusRow(rows.length-1)
+ function focusRow(i){let r=rows[i];slider.value=i;guide.setAttribute('x1',x(r));guide.setAttribute('x2',x(r));dot.setAttribute('cx',x(r));dot.setAttribute('cy',y(r.y[0]??0));$('point').textContent=dateLabel(r.d)+' · '+money(r.v)+' · '+names.map((n,j)=>n+' '+pct(r.y[j])).join('   /   ')+(r.ref&&r.ref.d!==r.d?' · Index close '+dateLabel(r.ref.d):'');wrapCash($('point'))}
+ slider.oninput=()=>focusRow(+slider.value);svg.onpointermove=svg.onclick=e=>{let px=e.clientX-svg.getBoundingClientRect().left;focusRow(rows.reduce((a,r,i)=>Math.abs(x(r)-px)<Math.abs(x(rows[a])-px)?i:a,0))};focusRow(rows.length-1);wrapCash($('trend'))
 }
 $('series').onchange=drawSnapshots
 window.addEventListener('resize',()=>{if(!$('app').hidden)drawSnapshots()})
@@ -257,13 +257,28 @@ $('backup').onclick=()=>{let a=node('a','');a.href=URL.createObjectURL(new Blob(
 $('login').onsubmit=async e=>{e.preventDefault();let btn=$('login').querySelector('button');btn.disabled=true;try{await request('/auth/v1/otp?redirect_to='+encodeURIComponent(location.origin+'/'),{email:$('email').value.trim(),create_user:false});message('Check your email for a sign-in link.')}catch{message('Check the invited address or wait a minute and try again.')}finally{btn.disabled=false}}
 $('logout').onclick=async()=>{sessionStorage.removeItem('session');try{await request('/auth/v1/logout?scope=local',{})}finally{location.replace('/')}}
 let masked=localStorage.getItem('z2mask')==='1'
+function wrapCash(root){
+ const nodes=[],walk=document.createTreeWalker(root,NodeFilter.SHOW_TEXT)
+ while(walk.nextNode()){
+  const n=walk.currentNode
+  if(/[₹$]\s*\d/.test(n.data)&&!n.parentElement.closest('.cashBlur,svg,option,textarea'))nodes.push(n)
+ }
+ for(const n of nodes){
+  const frag=document.createDocumentFragment()
+  for(const chunk of n.data.split(/([-+−]?[₹$]\s*\d[\d,]*(?:\.\d+)?)/g)){
+   if(/[₹$]/.test(chunk)&&/\d/.test(chunk)){const e=node('span',chunk);e.className='cashBlur';frag.append(e)}
+   else frag.append(chunk)
+  }
+  n.replaceWith(frag)
+ }
+}
 function privacyUI(){
  document.body.classList.toggle('masked',masked)
  write('privacy',masked?'Show values':'Hide values')
  $('privacy').setAttribute('aria-pressed',String(masked))
 }
 privacyUI()
-$('privacy').onclick=()=>{masked=!masked;localStorage.setItem('z2mask',masked?'1':'0');$('query').value='';privacyUI();render();if(!masked)drawSnapshots()}
+$('privacy').onclick=()=>{masked=!masked;localStorage.setItem('z2mask',masked?'1':'0');privacyUI();render()}
 function breakdown(open,closed,rate,strategy){
  const field=strategy?'strategy':'account_name',grid=$(strategy?'stGrid':'acGrid'),groups=new Map(),palette=['#6574ed','#17b89b','#9364e9','#e55488','#4596ea','#dfa03b','#2ba9be']
  function collect(l,key){
@@ -286,12 +301,12 @@ function breakdown(open,closed,rate,strategy){
  function paint(a,i,total=false){
  const row=(total?grid.createTFoot():body).insertRow()
  row.style.setProperty('--accent',total?'var(--blue)':palette[i%palette.length])
- function put(t,v){let d=row.insertCell();d.textContent=masked?'••••':t;if(!masked&&v!=null)d.className=tone(v);return d}
+ function put(t,v){let d=row.insertCell();d.textContent=t;if(v!=null)d.className=tone(v);return d}
  let label=row.insertCell();if(!total)label.append(node('i',''));label.append(a.n)
  put(a.count);put(fmt(a.basis,'INR'));put(fmt(a.v,'INR'));put(fmt(a.p,'INR'),a.p)
- let ret=put('',a.roi);if(!masked)ret.append(Object.assign(node('span',pct(a.roi)),{className:'roi'}))
+ let ret=put('',a.roi);ret.append(Object.assign(node('span',pct(a.roi)),{className:'roi'}))
  if(strategy){put(a.ex);put(pct(a.win));put(fmt(a.r,'INR'),a.r);put(fmt(a.total,'INR'),a.total)}
- else{let w=all.g?a.g/all.g*100:NaN,d=put(pct(w));if(!masked&&!total&&Number.isFinite(w)){let bar=node('span',''),b=node('b','');bar.className='weightbar';b.style.width=w+'%';bar.append(b);d.append(bar)}}
+ else{let w=all.g?a.g/all.g*100:NaN,d=put(pct(w));if(!total&&Number.isFinite(w)){let bar=node('span',''),b=node('b','');bar.className='weightbar';b.style.width=w+'%';bar.append(b);d.append(bar)}}
  }
  rows.forEach((a,i)=>paint(a,i));paint(all,0,true)
 }
