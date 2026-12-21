@@ -61,13 +61,52 @@ function historic(records,account){
  return [...days.values()].sort((a,b)=>b.d.localeCompare(a.d))
 }
 function currency(n){return n==null?"—":money(n)}
-async function setMark(instrument,session_day){
- let raw=prompt('Closing price in INR for '+instrument+' on '+session_day+' across accounts')
- if(raw===null)return
- if(!/^\d+(\.\d{1,8})?$/.test(raw.trim())||+raw>=100000000)return alert('Enter a valid non-negative price.')
- if(!confirm('Use '+money(+raw)+' for '+instrument+' on '+session_day+'?'))return
- try{await request('/rest/v1/rpc/z2_mark',{instrument,session_day,mark:+raw});await load()}catch(e){message(e.message)}
+function indiaDate(now=new Date()){
+ return new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).format(now)
 }
+function setMark(instrument){
+ const dialog=node('dialog',''), form=node('form',''), date=node('input',''), price=node('input','')
+ const note=node('p',''),cancel=node('button','Cancel'),save=node('button','Save price')
+ dialog.setAttribute('aria-label','Option closing price')
+ date.type='date';date.required=true;date.max=date.value=indiaDate()
+ price.type='number';price.step='any';price.min='0';price.required=true
+ cancel.type='button';save.type='submit';save.className='primary'
+ const dl=node('label','Price date (India)'),pl=node('label','Closing premium (₹)')
+ dl.append(date);pl.append(price);note.setAttribute('role','status')
+ form.append(node('h2',instrument),node('small','Applies across accounts. Latest India close: '+market.day),dl,pl,note,cancel,save)
+ dialog.append(form);document.body.append(dialog)
+ cancel.onclick=()=>dialog.close()
+ dialog.onclose=()=>dialog.remove()
+ dialog.oncancel=e=>{if(save.disabled)e.preventDefault()}
+ function hint(){
+  note.textContent=date.value>market.day?'Waiting for this trading session. Retry after the India close updates.':date.value<indiaDate()?'Historical date. Saving can replace a previous premium.':''
+ }
+ date.oninput=hint;hint()
+ form.onsubmit=async e=>{
+  e.preventDefault()
+  const session_day=date.value,raw=price.value
+  if(!session_day||session_day>indiaDate()){note.textContent='Choose today or an earlier date.';return}
+  if(!/^\d+(\.\d{1,8})?$/.test(raw)||+raw>=100000000){note.textContent='Enter a non-negative premium with up to 8 decimals.';return}
+  if(save.disabled)return
+  save.disabled=cancel.disabled=date.disabled=price.disabled=true
+  try{
+   if(session_day>market.day){
+    const latest=await request('/rest/v1/rpc/z2_market',{})
+    if(!latest?.day||session_day>latest.day){note.textContent='No close available yet for '+session_day+'. Nothing saved. Retry later.';return}
+   }
+   if(!confirm((session_day<indiaDate()?'Historical date. ':'')+'Save ₹'+raw+' for '+instrument+' on '+session_day+' across accounts? This replaces any existing premium for that date.'))return
+   await request('/rest/v1/rpc/z2_mark',{instrument,session_day,mark:+raw})
+  }catch(err){note.textContent='Save could not be confirmed. Check the trading date and refresh before retrying. '+err.message;return}
+  finally{save.disabled=cancel.disabled=date.disabled=price.disabled=false}
+  dialog.close()
+  try{await load();message('Price saved for '+session_day)}catch(err){alert('Price saved. Refresh to reload the dashboard.')}
+ }
+ dialog.showModal()
+}
+const tableAccount=node('select','')
+tableAccount.setAttribute('aria-label','Filter holdings by account')
+$('query').before(tableAccount)
+tableAccount.onchange=()=>{$('account').value=tableAccount.value;render()}
 $('theme').onclick=()=>{document.body.classList.toggle('night');localStorage.setItem('z2theme',document.body.classList.contains('night')?'night':'light')}
 if(localStorage.getItem('z2theme')==='night')document.body.classList.add('night')
 
@@ -116,6 +155,8 @@ async function tick(){
 setInterval(tick,60000)
 document.addEventListener('visibilitychange',tick)
 function render(){
+ tableAccount.replaceChildren(...Array.from($('account').options,o=>new Option(o.text,o.value)))
+ tableAccount.value=$('account').value
  let acc=$('account').value,keep=l=>!acc||l.account_name===acc,fx=us.find(x=>x.symbol==='INR=X'),rate=fx?.price
  let data=reconcile(lots,sales),marks=market?.marks||[],usDay=us.filter(x=>x.symbol!=='INR=X').map(x=>x.d).sort().at(-1)
  const intraday=trading()&&market?.day!==indiaTime().slice(0,10)
@@ -176,7 +217,7 @@ function render(){
  for(let l of list){
  let convert=v=>v==null?null:usOnly?v/rate:v,ret=l.price==null||!l.entry_price?NaN:100*(l.price/l.entry_price-1)*(l.side==='SELL'?-1:1)
  let action=detail?cell('Close trade',0,'','',()=>show(l)):cell('Lots',0,'','',()=>{switchTab('opened',l.symbol)})
- if(!detail&&l.currency==='INR'&&l.source&&l.source!=='NSE')action=cell(l.price==null?'Set close':'Change',0,'','',()=>setMark(l.symbol,market.day))
+ if(!detail&&l.currency==='INR'&&l.source&&l.source!=='NSE')action=cell(l.price==null?'Set close':'Change',0,'','',()=>setMark(l.symbol))
  if(!detail){
  let invested=l.currency==='USD'&&!usOnly?(rate?l.cost*rate:null):l.cost
  rows.push([name(l,l.side+' · '+category(l)),cell(l.brokers,l.brokers,'wrap'),cell(l.strategies,l.strategies,'wrap'),cell(l.left),cash(invested,cc),cash(convert(l.value),cc),cash(convert(l.pnl),cc,true),cell(pct(ret),ret,tone(ret)),cash(l.entry_price,l.currency),cash(l.price,l.currency),cash(convert(l.move),cc,true),cell(l.value==null?'—':pct(100*Math.abs(l.value)/denom),Math.abs(l.value)),cell(l.lots),action])
