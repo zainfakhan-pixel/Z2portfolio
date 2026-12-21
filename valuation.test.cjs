@@ -13,6 +13,6 @@ let d={account_name:'First',d:'2026-01-01',total:1,priced:1,net_value:100,daily:
 let days=[d,{...d,account_name:'Second',daily:null}]
 check(historic(days,'')[0].daily===null&&historic(days,'First')[0].value===100)
 console.log('valuation tests passed')
-const group=new Function(src.slice(src.indexOf('const money'),src.indexOf('async function request'))+src.slice(src.indexOf('const sum='),src.indexOf('function write('))+src.slice(src.indexOf('function groupLots'),src.indexOf('function render('))+';return groupLots')()
+const group=new Function(src.slice(src.indexOf('const money'),src.indexOf('async function request'))+src.slice(src.indexOf('const sum='),src.indexOf('function write('))+src.slice(src.indexOf('function groupLots'),src.indexOf('function indiaTime('))+';return groupLots')()
 let merged=group([{...a,cost:400,currency:'USD',value:500,pnl:100,move:2},{...b,cost:720,currency:'USD',value:750,pnl:30,move:3},{...a,cost:400,currency:'INR',value:500,pnl:100,move:2}])
 check(merged.length===2&&merged[0].entry_price===112&&merged[0].pnl===130&&merged[0].move===5)
