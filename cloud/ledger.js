@@ -67,11 +67,11 @@ function indiaDate(now=new Date()){
 function setMark(instrument){
  const dialog=node('dialog',''), form=node('form',''), date=node('input',''), price=node('input','')
  const note=node('p',''),cancel=node('button','Cancel'),save=node('button','Save price')
- dialog.setAttribute('aria-label','Option closing price')
+ dialog.setAttribute('aria-label','Closing price')
  date.type='date';date.required=true;date.max=date.value=indiaDate()
  price.type='number';price.step='any';price.min='0';price.required=true
  cancel.type='button';save.type='submit';save.className='primary'
- const dl=node('label','Price date (India)'),pl=node('label','Closing premium (₹)')
+ const dl=node('label','Price date (India)'),pl=node('label','Closing price or premium (₹)')
  dl.append(date);pl.append(price);note.setAttribute('role','status')
  form.append(node('h2',instrument),node('small','Applies across accounts. Latest India close: '+market.day),dl,pl,note,cancel,save)
  dialog.append(form);document.body.append(dialog)
@@ -94,7 +94,7 @@ function setMark(instrument){
     const latest=await request('/rest/v1/rpc/z2_market',{})
     if(!latest?.day||session_day>latest.day){note.textContent='No close available yet for '+session_day+'. Nothing saved. Retry later.';return}
    }
-   if(!confirm((session_day<indiaDate()?'Historical date. ':'')+'Save ₹'+raw+' for '+instrument+' on '+session_day+' across accounts? This replaces any existing premium for that date.'))return
+   if(!confirm((session_day<indiaDate()?'Historical date. ':'')+'Save ₹'+raw+' for '+instrument+' on '+session_day+' across accounts? This replaces any existing price for that date.'))return
    await request('/rest/v1/rpc/z2_mark',{instrument,session_day,mark:+raw})
   }catch(err){note.textContent='Save could not be confirmed. Check the trading date and refresh before retrying. '+err.message;return}
   finally{save.disabled=cancel.disabled=date.disabled=price.disabled=false}
@@ -210,14 +210,18 @@ function render(){
  }else{
  let usOnly=scope==='usa',detail=scope==='opened',cc=usOnly?'USD':'INR'
  heads=['Instrument',detail?'Account':'Lots','Quantity','Avg entry','Price','Value '+cc,'P&L '+cc,'Return','Day '+cc,detail?'Entry date':'Weight','Action']
- note=usOnly?'Yahoo Finance · Regular-session closes in USD. USD weights use US holdings only.':detail?'Each purchase is shown separately. Close part or all of a lot from this view.':'Weighted entry and latest available price in local currency. Weight uses absolute value. Select Lots to inspect individual purchases.'
+ note=usOnly?'Yahoo Finance · Regular-session closes in USD. USD weights use US holdings only.':detail?'Use Add price for missing premiums. Close trade records an exit.':'Weighted entry and latest available price in local currency. Weight uses absolute value. Select Lots to inspect individual purchases.'
  let list=detail?open:usOnly?combined.filter(l=>l.currency==='USD'):combined
  let denom=usOnly?list.reduce((a,l)=>a+Math.abs(l.value),0):gross
  if(!detail)heads=['Ticker','Accounts','Strategy','Total qty','Invested '+cc,'Current '+cc,'P&L '+cc,'ROI','Avg entry','Price','Day '+cc,'Weight','Lots','Action']
  for(let l of list){
  let convert=v=>v==null?null:usOnly?v/rate:v,ret=l.price==null||!l.entry_price?NaN:100*(l.price/l.entry_price-1)*(l.side==='SELL'?-1:1)
  let action=detail?cell('Close trade',0,'','',()=>show(l)):cell('Lots',0,'','',()=>{switchTab('opened',l.symbol)})
- if(!detail&&l.currency==='INR'&&l.source&&l.source!=='NSE')action=cell(l.price==null?'Set close':'Change',0,'','',()=>setMark(l.symbol))
+ if(market?.day&&l.currency==='INR'&&['Manual','Missing'].includes(l.source)){
+  const edit=cell(l.price==null?'Add price':'Edit price',0,'','',()=>setMark(l.symbol))
+  if(detail)action.priceButton=edit
+  else action=edit
+ }
  if(!detail){
  let invested=l.currency==='USD'&&!usOnly?(rate?l.cost*rate:null):l.cost
  rows.push([name(l,l.side+' · '+category(l)),cell(l.brokers,l.brokers,'wrap'),cell(l.strategies,l.strategies,'wrap'),cell(l.left),cash(invested,cc),cash(convert(l.value),cc),cash(convert(l.pnl),cc,true),cell(pct(ret),ret,tone(ret)),cash(l.entry_price,l.currency),cash(l.price,l.currency),cash(convert(l.move),cc,true),cell(l.value==null?'—':pct(100*Math.abs(l.value)/denom),Math.abs(l.value)),cell(l.lots),action])
@@ -231,7 +235,7 @@ function render(){
  write('note',rows.length+' rows · '+note)
  let tr=node('tr','');heads.forEach((h,i)=>{let th=node('th',h+(i===sortBy?(desc?' ↓':' ↑'):''));if(h==="Accounts"||h==="Strategy")th.className="wrap";th.onclick=()=>{desc=sortBy===i?!desc:true;sortBy=i;render()};tr.append(th)});$('head').replaceChildren(tr);$('rows').replaceChildren()
  csvRows=[heads,...rows.map(row=>row.map(c=>c.fn?'':c.text))]
- for(let row of rows){let tr=node('tr','');for(let c of row){let td=node('td','');td.className=c.style;if(c.fn){let b=node('button',c.text);b.onclick=c.fn;td.append(b)}else td.textContent=c.text;if(c.sub)td.append(node('small',c.sub));tr.append(td)}$('rows').append(tr)}
+ for(let row of rows){let tr=node('tr','');for(let c of row){let td=node('td','');td.className=c.style;if(c.fn){if(c.priceButton){let p=node('button',c.priceButton.text);p.onclick=c.priceButton.fn;td.append(p,' ')}let b=node('button',c.text);b.onclick=c.fn;td.append(b)}else td.textContent=c.text;if(c.sub)td.append(node('small',c.sub));tr.append(td)}$('rows').append(tr)}
  wrapCash($('app'))
 }
 function switchTab(m,q=''){scope=m;sortBy=-1;$('query').value=q;render()}
