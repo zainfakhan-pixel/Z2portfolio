@@ -93,27 +93,54 @@ function groupLots(open){
  return [...grouped.values()].map(a=>{let q=round(sum(a,'left')),cost=sum(a,'cost');return {...a[0],lots:a.length,brokers:[...new Set(a.map(l=>l.account_name))].join(', '),strategies:[...new Set(a.map(l=>l.strategy||'Unclassified'))].join(', '),accounts:new Set(a.map(l=>l.account_name)).size,left:q,cost,entry_price:cost/q,value:a[0].value==null?null:sum(a,'value'),pnl:a[0].pnl==null?null:sum(a,'pnl'),move:a[0].move==null?null:sum(a,'move')}})
 }
 
+let quotes=[],pendingQuote=false
+function indiaTime(ms=Date.now()){return new Date(ms+19800000).toISOString()}
+function trading(ms=Date.now()){
+ const ist=indiaTime(ms),hm=ist.slice(11,16)
+ return ![0,6].includes(new Date(ist).getUTCDay())&&hm>='09:15'&&hm<='15:30'
+}
+function freshQuotes(rows,now=Date.now()){
+ return rows.filter(q=>q.price>0&&q.prev>0&&Number.isFinite(q.ts)&&q.ts*1000<=now+30000&&q.ts*1000>=now-300000&&indiaTime(q.ts*1000).slice(0,10)===indiaTime(now).slice(0,10))
+}
+async function tick(){
+ if(!token||document.hidden||pendingQuote||$('app').hidden)return
+ if(!trading()){
+  if(quotes.length||($('stamp').textContent.includes('NSE intraday'))){quotes=[];await load()}
+  return
+ }
+ pendingQuote=true
+ try{quotes=await request('/rest/v1/rpc/z2_intraday',{})||[]}catch{quotes=[]}
+ finally{pendingQuote=false}
+ render()
+}
+setInterval(tick,60000)
+document.addEventListener('visibilitychange',tick)
 function render(){
  let acc=$('account').value,keep=l=>!acc||l.account_name===acc,fx=us.find(x=>x.symbol==='INR=X'),rate=fx?.price
  let data=reconcile(lots,sales),marks=market?.marks||[],usDay=us.filter(x=>x.symbol!=='INR=X').map(x=>x.d).sort().at(-1)
+ const intraday=trading()&&market?.day!==indiaTime().slice(0,10)
+ const latest=intraday?freshQuotes(quotes):[]
+ const liveMap=new Map(latest.map(q=>[q.symbol,{...q,source:'NSE',intraday:true}]))
+ const oldest=latest.length?Math.min(...latest.map(q=>q.ts))*1000:0
+ const status=latest.length?'NSE via Yahoo · '+latest.length+' quotes · oldest '+indiaTime(oldest).slice(11,19)+' IST'+(Date.now()-oldest>120000?' · Delayed':'')+' · Other India prices at close':intraday?'NSE intraday unavailable · Using saved prices':''
  let open=data.open.filter(keep).map(l=>{
- let foreign=l.currency==='USD',m=foreign?us.find(x=>x.symbol===l.symbol):marks.find(x=>x.symbol===l.symbol),mult=foreign?rate:1,units=l.left*(l.side==='SELL'?-1:1)
- let quoteDate=foreign?m?.d:market?.day,price=quoteDate>=l.entry_date&&(!foreign||quoteDate===usDay)?m?.price:null
- let value=price!=null&&mult?units*price*mult:null,pnl=value==null?null:units*(price-l.entry_price)*mult,move=value!=null&&m.prev>0?units*(price-m.prev)*mult:null
+ let foreign=l.currency==='USD',m=foreign?us.find(x=>x.symbol===l.symbol):liveMap.get(l.symbol)||marks.find(x=>x.symbol===l.symbol),mult=foreign?rate:1,units=l.left*(l.side==='SELL'?-1:1)
+ let quoteDate=foreign?m?.d:m?.intraday?indiaTime().slice(0,10):market?.day,price=quoteDate>=l.entry_date&&(!foreign||quoteDate===usDay)?m?.price:null
+ let value=price!=null&&mult?units*price*mult:null,pnl=value==null?null:units*(price-l.entry_price)*mult,move=(!intraday||m?.intraday)&&value!=null&&m.prev>0?units*(price-m.prev)*mult:null
  return {...l,price,quoteDate,value,pnl,move,cost:l.left*l.entry_price,source:foreign?'Yahoo':m?.source}
  })
  let closed=[...archive,...data.closed.map(l=>({...l,recorded:l.exit_date,native:l.pnl,pnl:l.currency==='USD'?(rate?l.pnl*rate:null):l.pnl}))].filter(keep)
  breakdown(open,closed,rate,false);breakdown(open,closed,rate,true)
  let combined=groupLots(open).sort((a,b)=>Math.abs(b.value)-Math.abs(a.value)),priced=combined.filter(r=>r.value!=null),gross=priced.reduce((a,l)=>a+Math.abs(l.value),0),basis=priced.reduce((a,l)=>a+l.cost*(l.currency==='USD'?rate:1),0),real=sum(closed,'pnl'),gain=sum(priced,'pnl'),covered=priced.length===combined.length,changes=priced.filter(l=>l.move!=null)
  let stale=d=>d&&Date.now()-Date.parse(d+'T23:59:59Z')>86400000*([0,1,6].includes(new Date().getDay())?3:1)
- write('stamp',[marketError||'India close · '+dateLabel(market?.day),'US close · '+dateLabel(usDay),rate?'$1 = ₹'+rate.toFixed(4)+' · '+dateLabel(fx.d):'FX unavailable','USD values and costs translated at displayed FX',stale(market?.day)||stale(usDay)||stale(fx?.d)?'Check stale prices':''].filter(Boolean).join('    /    '))
+ write('stamp',[status,marketError||'India close · '+dateLabel(market?.day),'US close · '+dateLabel(usDay),rate?'$1 = ₹'+rate.toFixed(4)+' · '+dateLabel(fx.d):'FX unavailable','USD values and costs translated at displayed FX',stale(market?.day)||stale(usDay)||stale(fx?.d)?'Check stale prices':''].filter(Boolean).join('    /    '))
  $('stats').replaceChildren()
  metric((covered?'':'Partial · ')+'Net market value',priced.length?sum(priced,'value'):null,priced.length+' of '+combined.length+' positions priced · '+open.length+' lots',false)
  metric('Open P&L',priced.length?gain:null,pct(gain/basis*100)+' of priced entry cost')
  metric('Realized P&L',real,closed.length+' recorded exits · all dates')
  metric('Combined P&L',gain+real,covered?'Open + realized · all dates':'Excludes missing quotes')
  chart(open,combined.length);$('moves').replaceChildren();write('coverage',changes.length+'/'+combined.length+' priced')
- line('moves','Daily move',currency(changes.length?sum(changes,'move'):null),sum(changes,'move'))
+ line('moves',intraday?'NSE day move':'Daily move',currency(changes.length?sum(changes,'move'):null),sum(changes,'move'))
  let ranked=changes.sort((a,b)=>b.move-a.move)
  for(let l of [...ranked.filter(x=>x.move>0).slice(0,2),...ranked.filter(x=>x.move<0).reverse().slice(0,2)])line('moves',l.symbol,money(l.move),l.move)
  $('summary').replaceChildren();write('trades',closed.length+' exits')
@@ -141,11 +168,11 @@ function render(){
  for(let r of historic(historyRows,acc).slice(0,90))rows.push([cell(dateLabel(r.d),r.d),cell(r.priced+'/'+r.total),cell((r.priced===r.total?'':'Partial · ')+money(r.value),r.value),cash(r.daily,'INR',true),cell(r.n50??'—'),cell(r.n500??'—')])
  }else{
  let usOnly=scope==='usa',detail=scope==='opened',cc=usOnly?'USD':'INR'
- heads=['Instrument',detail?'Account':'Lots','Quantity','Avg entry','Close','Value '+cc,'P&L '+cc,'Return','Day '+cc,detail?'Entry date':'Weight','Action']
- note=usOnly?'Yahoo Finance · Regular-session closes in USD. USD weights use US holdings only.':detail?'Each purchase is shown separately. Close part or all of a lot from this view.':'Weighted entry and close in local currency. Weight uses absolute value. Select Lots to inspect individual purchases.'
+ heads=['Instrument',detail?'Account':'Lots','Quantity','Avg entry','Price','Value '+cc,'P&L '+cc,'Return','Day '+cc,detail?'Entry date':'Weight','Action']
+ note=usOnly?'Yahoo Finance · Regular-session closes in USD. USD weights use US holdings only.':detail?'Each purchase is shown separately. Close part or all of a lot from this view.':'Weighted entry and latest available price in local currency. Weight uses absolute value. Select Lots to inspect individual purchases.'
  let list=detail?open:usOnly?combined.filter(l=>l.currency==='USD'):combined
  let denom=usOnly?list.reduce((a,l)=>a+Math.abs(l.value),0):gross
- if(!detail)heads=['Ticker','Accounts','Strategy','Total qty','Invested '+cc,'Current '+cc,'P&L '+cc,'ROI','Avg entry','Close','Day '+cc,'Weight','Lots','Action']
+ if(!detail)heads=['Ticker','Accounts','Strategy','Total qty','Invested '+cc,'Current '+cc,'P&L '+cc,'ROI','Avg entry','Price','Day '+cc,'Weight','Lots','Action']
  for(let l of list){
  let convert=v=>v==null?null:usOnly?v/rate:v,ret=l.price==null||!l.entry_price?NaN:100*(l.price/l.entry_price-1)*(l.side==='SELL'?-1:1)
  let action=detail?cell('Close trade',0,'','',()=>show(l)):cell('Lots',0,'','',()=>{switchTab('opened',l.symbol)})
@@ -188,7 +215,7 @@ async function load(){
  let names=[...new Set([...lots,...archive].map(l=>l.account_name))].sort()
  $('account').replaceChildren(new Option('All accounts',''),...names.map(n=>new Option(n,n)));if(names.includes(prior))$('account').value=prior
  bench=[...referenceLevels,...historyRows.filter(h=>h.nifty50&&h.nifty500).map(h=>({d:h.d,n50:h.nifty50,n500:h.nifty500}))].sort((a,b)=>b.d.localeCompare(a.d))
- render();$('app').hidden=false;drawSnapshots();message('')
+ render();$('app').hidden=false;drawSnapshots();message('');void tick()
 }
 function drawSnapshots(){
  const data=[...(reported||[])].reverse(),select=$('series'),choice=select.value
